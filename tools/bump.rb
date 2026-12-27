@@ -5,13 +5,14 @@
 #
 #   ruby tools/bump.rb 2.8.17
 #
-# Fetches the release's SHA256SUMS (the release asset naming is the
-# contract: <binary>-<version>-<platform>, the preload shim carrying its
-# library extension — tebako#1099) and rewrites the formula's
+# Fetches each asset's write-once <asset>.sha256 sidecar (the release
+# asset naming is the contract: <binary>-<version>-<platform>, the preload
+# shim carrying its library extension — tebako#1099; the aggregate
+# SHA256SUMS monolith is retired, tebako#1323) and rewrites the formula's
 # version line and every sha256 in place. The formula covers five
 # binaries + the preload shim × four platforms (macos-arm64, macos-x86_64,
-# linux-gnu-arm64, linux-gnu-x86_64); every one of the 24 must be
-# present in SHA256SUMS or the run aborts naming what is missing. (A
+# linux-gnu-arm64, linux-gnu-x86_64); every one of the 24 sidecars must
+# fetch and agree on its asset name or the run aborts naming what is missing. (A
 # release predating the shim asset therefore aborts — the formula's
 # PRELOAD_SINCE gate is what keeps an older pin installable.)
 
@@ -42,17 +43,18 @@ def get(url, redirects = 3)
   abort "GET #{url} → #{res.code} (is the release published?)"
 end
 
-sums_url = "https://github.com/tamatebako/tebako/releases/download/v#{VERSION}/SHA256SUMS"
-body = get(sums_url)
+base_url = "https://github.com/tamatebako/tebako/releases/download/v#{VERSION}"
 
 sums = {}
-body.each_line do |line|
-  sha, file = line.strip.split(/\s+/, 2)
-  sums[file] = sha
+BINARIES.product(PLATFORMS).each do |binary, platform|
+  name = asset_name.call(binary, platform)
+  body = get("#{base_url}/#{name}.sha256")
+  sha, file = body.strip.split(/\s+/, 2)
+  unless sha&.match?(/\A[0-9a-f]{64}\z/) && file == name
+    abort "#{name}.sha256 is malformed: #{body.strip.inspect}"
+  end
+  sums[name] = sha
 end
-
-missing = BINARIES.product(PLATFORMS).reject { |b, p| sums.key?(asset_name.call(b, p)) }
-abort "SHA256SUMS is missing: #{missing.map { |b, p| asset_name.call(b, p) }.join(', ')}" unless missing.empty?
 
 text = File.read(FORMULA)
 replaced = 0
@@ -74,6 +76,6 @@ end
 abort "expected 24 sha256 replacements, made #{replaced}" unless replaced == 24
 
 text = text.sub(/version "[0-9.]+"/, %(version "#{VERSION}"))
-  .sub(/sha256s are the release SHA256SUMS of v[0-9.]+/, "sha256s are the release SHA256SUMS of v#{VERSION}")
+  .sub(/sha256s are the release sidecars of v[0-9.]+/, "sha256s are the release sidecars of v#{VERSION}")
 File.write(FORMULA, text)
 puts "Formula/tebako.rb → v#{VERSION} (#{replaced} sha256s refilled)"
